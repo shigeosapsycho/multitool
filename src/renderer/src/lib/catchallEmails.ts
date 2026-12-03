@@ -20,8 +20,11 @@ export const FIRST_NAMES = lines(firstNamesTxt)
 export const LAST_NAMES = lines(lastNamesTxt)
 export const WORDS = lines(wordsTxt)
 
-/** Largest list one run will build. Keeps a mistyped amount from freezing the UI. */
-export const MAX_CATCHALL_COUNT = 100_000
+/**
+ * Addresses built per batch. A run larger than this pauses between batches, so
+ * the window keeps painting and the run can be stopped.
+ */
+export const CATCHALL_BATCH_SIZE = 50_000
 
 // Dot-separated labels of letters, digits and inner hyphens, at least two of
 // them. Written without lookbehind, which older macOS webviews cannot parse.
@@ -64,26 +67,61 @@ const PATTERNS: ((rand: Rand) => string)[] = [
   (r) => `${pick(WORDS, r)}${digits(r)}`
 ]
 
+function roll(rand: Rand): string {
+  return PATTERNS[Math.floor(rand() * PATTERNS.length)]!(rand)
+}
+
+// Fresh draws tried for a repeated local part before a counter is appended.
+const REROLLS = 20
+
+/** Adds unique random addresses ending in `at` to `emails` until it holds `target`. */
+function fill(emails: Set<string>, at: string, target: number, rand: Rand): void {
+  while (emails.size < target) {
+    let local = roll(rand)
+    // The shapes without digits have a few tens of thousands of combinations
+    // each. Once those are used up a fresh draw lands on a shape with room,
+    // which keeps a long list from filling with counter suffixes.
+    for (let tries = 0; tries < REROLLS && emails.has(local + at); tries++) local = roll(rand)
+    // A draw that still repeats gets a counter, so the loop ends even when the
+    // random source keeps returning the same value.
+    const base = local
+    for (let n = emails.size; emails.has(local + at); n++) local = `${base}${n}`
+    emails.add(local + at)
+  }
+}
+
+type Options = {
+  /**
+   * Called after each batch of a run that needs more than one, with the number
+   * of addresses built so far. Return false to stop the run early.
+   */
+  onBatch?: (done: number) => boolean
+  /** Replaces Math.random, so tests can replay a sequence. */
+  rand?: Rand
+}
+
 /**
- * Generate `count` unique random addresses on `domain`. Returns an empty list
- * when the domain is not valid or `count` is not a whole number from 1 to
- * MAX_CATCHALL_COUNT. `rand` is injectable so tests can replay a sequence.
+ * Generate `count` unique random addresses on `domain`, CATCHALL_BATCH_SIZE at
+ * a time. Resolves to an empty list when the domain is not valid or `count` is
+ * not a whole number of at least 1, and to the addresses built so far when
+ * `onBatch` stops the run.
  */
-export function generateCatchallEmails(
+export async function generateCatchallEmails(
   domain: string,
   count: number,
-  rand: Rand = Math.random
-): string[] {
+  { onBatch = () => true, rand = Math.random }: Options = {}
+): Promise<string[]> {
   const host = normalizeDomain(domain)
-  if (!host || !Number.isInteger(count) || count < 1 || count > MAX_CATCHALL_COUNT) return []
-  const locals = new Set<string>()
-  while (locals.size < count) {
-    const base = PATTERNS[Math.floor(rand() * PATTERNS.length)]!(rand)
-    // A repeat gets a counter appended instead of a re-roll, so the loop ends
-    // even when the random source keeps returning the same value.
-    let local = base
-    for (let n = locals.size; locals.has(local); n++) local = `${base}${n}`
-    locals.add(local)
+  if (!host || !Number.isInteger(count) || count < 1) return []
+  // shortcut: the whole list is held in memory, so the webview's memory and
+  // collection size limits are the ceiling. Write each batch to disk instead
+  // when lists need to grow past that.
+  const emails = new Set<string>()
+  for (;;) {
+    fill(emails, `@${host}`, Math.min(count, emails.size + CATCHALL_BATCH_SIZE), rand)
+    if (emails.size >= count || !onBatch(emails.size)) return [...emails]
+    // shortcut: a hidden window slows timers to about one per second, so a
+    // minimized run crawls. Yield through a MessageChannel if that matters.
+    await new Promise((resume) => setTimeout(resume))
   }
-  return [...locals].map((local) => `${local}@${host}`)
 }

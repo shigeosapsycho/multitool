@@ -1,8 +1,8 @@
 import { describe, it, expect } from 'vitest'
 import {
+  CATCHALL_BATCH_SIZE,
   FIRST_NAMES,
   LAST_NAMES,
-  MAX_CATCHALL_COUNT,
   WORDS,
   generateCatchallEmails,
   normalizeDomain
@@ -44,35 +44,74 @@ describe('normalizeDomain', () => {
 })
 
 describe('generateCatchallEmails', () => {
-  it('returns exactly the requested amount, all unique, all on the domain', () => {
-    const emails = generateCatchallEmails('claude.ai', 5000, seeded(1))
+  it('returns exactly the requested amount, all unique, all on the domain', async () => {
+    const emails = await generateCatchallEmails('claude.ai', 5000, { rand: seeded(1) })
     expect(emails).toHaveLength(5000)
     expect(new Set(emails).size).toBe(5000)
     expect(emails.filter((e) => !/^[a-z0-9]+(?:[._][a-z0-9]+)*@claude\.ai$/.test(e))).toEqual([])
   })
 
-  it('uses the normalized domain', () => {
-    const emails = generateCatchallEmails(' @Claude.AI ', 3, seeded(2))
+  it('uses the normalized domain', async () => {
+    const emails = await generateCatchallEmails(' @Claude.AI ', 3, { rand: seeded(2) })
     expect(emails.every((e) => e.endsWith('@claude.ai'))).toBe(true)
   })
 
-  it('mixes name-only, word and numbered addresses', () => {
-    const locals = generateCatchallEmails('claude.ai', 500, seeded(3)).map((e) => e.split('@')[0]!)
+  it('mixes name-only, word and numbered addresses', async () => {
+    const emails = await generateCatchallEmails('claude.ai', 500, { rand: seeded(3) })
+    const locals = emails.map((e) => e.split('@')[0]!)
     expect(locals.some((l) => /^[a-z]+\.[a-z]+$/.test(l))).toBe(true)
     expect(locals.some((l) => /\d$/.test(l))).toBe(true)
     expect(locals.some((l) => WORDS.some((w) => l.startsWith(w)))).toBe(true)
   })
 
-  it('stays unique and finishes when the random source keeps repeating', () => {
-    const emails = generateCatchallEmails('claude.ai', 50, () => 0)
+  it('stays unique and finishes when the random source keeps repeating', async () => {
+    const emails = await generateCatchallEmails('claude.ai', 50, { rand: () => 0 })
     expect(new Set(emails).size).toBe(50)
   })
 
-  it('returns nothing for a bad domain or an amount outside 1..max', () => {
-    expect(generateCatchallEmails('not a domain', 5)).toEqual([])
-    expect(generateCatchallEmails('claude.ai', 0)).toEqual([])
-    expect(generateCatchallEmails('claude.ai', -3)).toEqual([])
-    expect(generateCatchallEmails('claude.ai', 2.5)).toEqual([])
-    expect(generateCatchallEmails('claude.ai', MAX_CATCHALL_COUNT + 1)).toEqual([])
+  it('returns nothing for a bad domain or an amount that is not a whole number above 0', async () => {
+    expect(await generateCatchallEmails('not a domain', 5)).toEqual([])
+    expect(await generateCatchallEmails('claude.ai', 0)).toEqual([])
+    expect(await generateCatchallEmails('claude.ai', -3)).toEqual([])
+    expect(await generateCatchallEmails('claude.ai', 2.5)).toEqual([])
+    expect(await generateCatchallEmails('claude.ai', Infinity)).toEqual([])
+  })
+
+  it('builds a run larger than one batch in batches, reporting progress between them', async () => {
+    const count = CATCHALL_BATCH_SIZE * 2 + 20_000
+    const progress: number[] = []
+    const emails = await generateCatchallEmails('claude.ai', count, {
+      rand: seeded(4),
+      onBatch: (done) => {
+        progress.push(done)
+        return true
+      }
+    })
+    expect(emails).toHaveLength(count)
+    expect(new Set(emails).size).toBe(count)
+    expect(progress).toEqual([CATCHALL_BATCH_SIZE, CATCHALL_BATCH_SIZE * 2])
+    // Shapes with a separator never carry digits of their own, so digits here
+    // would mean the used-up name shapes were numbered instead of redrawn.
+    expect(emails.filter((e) => /[._][a-z]+\d/.test(e))).toEqual([])
+  })
+
+  it('does not report progress for a run that fits in one batch', async () => {
+    let calls = 0
+    await generateCatchallEmails('claude.ai', CATCHALL_BATCH_SIZE, {
+      rand: seeded(5),
+      onBatch: () => {
+        calls++
+        return true
+      }
+    })
+    expect(calls).toBe(0)
+  })
+
+  it('stops early and keeps what was built when onBatch returns false', async () => {
+    const emails = await generateCatchallEmails('claude.ai', CATCHALL_BATCH_SIZE * 10, {
+      rand: seeded(6),
+      onBatch: () => false
+    })
+    expect(emails).toHaveLength(CATCHALL_BATCH_SIZE)
   })
 })
