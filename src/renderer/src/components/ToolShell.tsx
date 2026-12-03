@@ -226,6 +226,11 @@ type ResultPanelProps = {
   emptyIsError?: boolean
   /** Extra action(s) rendered in the footer when there are results. */
   footerActions?: (results: string[]) => ReactNode
+  /**
+   * Show only this many lines in the box. A webview stalls laying out a
+   * textarea with millions of lines. Copy, Save and Discord still get them all.
+   */
+  previewLimit?: number
   className?: string
 }
 
@@ -238,8 +243,10 @@ export function ResultPanel({
   savedTo,
   onSaved,
   footerActions,
+  previewLimit,
   className
 }: ResultPanelProps) {
+  const clipped = !!previewLimit && !!results && results.length > previewLimit
   const [copied, setCopied] = useState(false)
   // Configured via Settings; the button below only exists while the stored
   // webhook URL is valid.
@@ -298,7 +305,7 @@ export function ResultPanel({
         <div className="flex h-full min-h-0 flex-col">
           <textarea
             readOnly
-            value={results.join('\n')}
+            value={(clipped ? results.slice(0, previewLimit) : results).join('\n')}
             spellCheck={false}
             className="min-h-0 flex-1 resize-none bg-transparent p-4 font-mono text-[12.5px] leading-relaxed text-text-primary outline-none"
           />
@@ -306,6 +313,10 @@ export function ResultPanel({
             {savedTo ? (
               <span className="flex-1 truncate text-[12px] text-text-secondary">
                 Saved to <span className="text-text-primary">{shortOutputPath(savedTo)}</span>
+              </span>
+            ) : clipped ? (
+              <span className="flex-1 truncate text-[12px] text-text-secondary">
+                Showing first {previewLimit.toLocaleString()} of {results.length.toLocaleString()}
               </span>
             ) : (
               <span className="flex-1" />
